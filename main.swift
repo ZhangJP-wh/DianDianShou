@@ -55,8 +55,32 @@ class Controller:NSObject, NSApplicationDelegate, NSMenuDelegate {
     var saved=[pid_t:(App,[AX])]()
     var excluded=prefs.dictionary(forKey:"excluded") as? [String:String] ?? [:]
     var paused=false
+    var panel:Settings?
+    var listening:Bool {tap.map { CGEvent.tapIsEnabled(tap:$0) } ?? false}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
+        settings()
+        return false
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
+    @objc func settings(){
+        if panel == nil {panel=Settings(owner:self)}
+        check()
+        panel?.populate(self)
+        panel?.refresh(self)
+        NSApp.activate(ignoringOtherApps:true)
+        panel?.deminiaturize(nil)
+        panel?.makeKeyAndOrderFront(nil)
+    }
+    @objc func showIcon(_ sender:NSButton){
+        prefs.set(sender.state == .on,forKey:"showIcon")
+        icon.isVisible=sender.state == .on
+    }
+    @objc func selectMode(_ sender:NSSegmentedControl){
+        prefs.set(sender.selectedSegment==1,forKey:"hide")
+    }
     func applicationDidFinishLaunching(_ note:Notification) {
         icon=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        icon.isVisible=prefs.bool(forKey:"showIcon")
         let glyph = NSImage(named:"StatusIcon")
         glyph?.size = NSSize(width:18,height:18)
         icon.button?.image = glyph ?? NSApp.applicationIconImage
@@ -67,16 +91,23 @@ class Controller:NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         check()
         Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.check()}
-        if !AXIsProcessTrusted(){
-            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
-            permission()
+        let event=NSAppleEventManager.shared().currentAppleEvent
+        let automatic=event?.paramDescriptor(forKeyword:AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+            || event?.paramDescriptor(forKeyword:AEKeyword(keyAELaunchedAsLogInItem)) != nil
+        if !automatic && !CommandLine.arguments.contains("--background") {
+            settings()
         }
     }
     func check(){
+        defer {
+            if panel?.isVisible == true {panel?.refresh(self)}
+            icon.button?.toolTip="点点收 · "+status
+        }
+        if let t=tap, !CFMachPortIsValid(t) {tap=nil}
         saved=saved.filter{!$0.value.0.isTerminated}
         if !AXIsProcessTrusted() {
             if let t=tap {CFMachPortInvalidate(t);tap=nil}
-            icon.button?.toolTip="点点收 · 等待辅助功能授权";return
+            return
         }
         if tap==nil {
             tap=CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,options:.defaultTap,eventsOfInterest:(1<<1)|(1<<2)|(1<<6),callback:{_,type,event,_ in
@@ -86,9 +117,8 @@ class Controller:NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let t=tap {CFRunLoopAddSource(CFRunLoopGetMain(),CFMachPortCreateRunLoopSource(nil,t,0),.commonModes)}
         }
         if let t=tap,!CGEvent.tapIsEnabled(tap:t){CGEvent.tapEnable(tap:t,enable:true)}
-        icon.button?.toolTip="点点收 · "+status
     }
-    var status:String {paused ? "已暂停" : (!AXIsProcessTrusted() ? "请开启辅助功能" : (tap == nil ? "监听未启动" : "运行中"))}
+    var status:String {!AXIsProcessTrusted() ? "请开启辅助功能" : paused ? "已暂停" : listening ? "运行中" : "监听未启动"}
     func handle(_ type:CGEventType,_ e:CGEvent){
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {down=nil;return}
         guard !paused,e.flags.intersection([.maskCommand,.maskControl,.maskAlternate,.maskShift]).isEmpty else {down=nil;return}
@@ -132,13 +162,18 @@ class Controller:NSObject, NSApplicationDelegate, NSMenuDelegate {
             let i=menu.addItem(withTitle:title,action:selector,keyEquivalent:"");i.target=self;return i
         }
         _=add("点点收  ·  "+status)
-        if tap==nil {_=add("打开辅助功能设置…",#selector(permission))}
+        _=add("设置…",#selector(settings))
+        if !listening {_=add("打开辅助功能设置…",#selector(permission))}
         _=add(paused ? "继续使用":"暂停",#selector(pause))
         let hide=prefs.bool(forKey:"hide")
         add("最小化窗口",#selector(style(_:))).state=hide ? .off:.on
         let h=add("隐藏整个应用",#selector(style(_:)));h.tag=1;h.state=hide ? .on:.off
         add("登录时启动",#selector(startup)).state=login.status == .enabled ? .on:.off
         let sub=NSMenu();add("排除应用").submenu=sub
+        fillExclusions(sub)
+        menu.addItem(.separator());_=add("退出点点收",#selector(quit))
+    }
+    func fillExclusions(_ sub:NSMenu){
         var names=excluded
         for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
             if let id=a.bundleIdentifier {names[id]=a.localizedName ?? id}
@@ -147,13 +182,17 @@ class Controller:NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item=sub.addItem(withTitle:name,action:#selector(toggle(_:)),keyEquivalent:"")
             item.target=self;item.representedObject=id;item.state=excluded[id]==nil ? .off:.on
         }
-        menu.addItem(.separator());_=add("退出点点收",#selector(quit))
     }
-    @objc func permission(){NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}
-    @objc func pause(){paused.toggle();down=nil}
-    @objc func style(_ i:NSMenuItem){prefs.set(i.tag==1,forKey:"hide")}
-    @objc func toggle(_ i:NSMenuItem){let id=i.representedObject as! String;excluded[id]=excluded[id]==nil ? i.title:nil;prefs.set(excluded,forKey:"excluded")}
+    @objc func permission(){
+        if !AXIsProcessTrusted() {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
+        }
+        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}
+    @objc func pause(){paused.toggle();down=nil;check()}
+    @objc func style(_ i:NSMenuItem){prefs.set(i.tag==1,forKey:"hide");check()}
+    @objc func toggle(_ i:NSMenuItem){let id=i.representedObject as! String;excluded[id]=excluded[id]==nil ? i.title:nil;prefs.set(excluded,forKey:"excluded");DispatchQueue.main.async {self.panel?.populate(self)}}
     @objc func startup(){
+        defer {check()}
         do {
             if login.status == .requiresApproval {SMAppService.openSystemSettingsLoginItems()}
             else if login.status == .enabled {try login.unregister()}

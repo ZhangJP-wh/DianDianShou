@@ -16,7 +16,7 @@ resize_icon 18 "$app/Contents/Resources/StatusIcon.png"
 resize_icon 36 "$app/Contents/Resources/StatusIcon@2x.png"
 iconutil -c icns build/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 cp Info.plist "$app/Contents/"
-swiftc main.swift -o "$app/Contents/MacOS/DockToggle"
+swiftc main.swift Settings.swift -o "$app/Contents/MacOS/DockToggle"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 "$app/Contents/MacOS/DockToggle" --test
