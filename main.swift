@@ -57,13 +57,9 @@ class Controller:NSObject, NSApplicationDelegate, NSMenuDelegate {
     var paused=false
     func applicationDidFinishLaunching(_ note:Notification) {
         icon=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-        let glyph=NSImage(size:NSSize(width:18,height:18),flipped:false){ _ in
-            NSGraphicsContext.current?.cgContext.scaleBy(x:0.18,y:0.18)
-            drawIcon(menu:true)
-            return true
-        }
-        glyph.isTemplate=true
-        icon.button?.image=glyph
+        let glyph = NSImage(named:"StatusIcon")
+        glyph?.size = NSSize(width:18,height:18)
+        icon.button?.image = glyph ?? NSApp.applicationIconImage
         icon.button?.setAccessibilityLabel("点点收")
         let m=NSMenu();m.delegate=self;icon.menu=m
         if !prefs.bool(forKey:"configured") {
